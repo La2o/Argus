@@ -111,8 +111,16 @@ pub fn parse_time(text: &str, now: i64, offset_at: impl Fn(i64) -> i32) -> Optio
             // The offset of that local time: read as UTC first, then
             // corrected by the offset in force then.
             let utc = parse("Z")?;
-            let offset = offset_at(utc - i64::from(offset_at(utc)) * 1000);
-            Some(utc - i64::from(offset) * 1000)
+            let guess = offset_at(utc);
+            let candidate = utc - i64::from(guess) * 1000;
+            let offset = offset_at(candidate);
+            if offset == guess {
+                return Some(candidate);
+            }
+            // A skipped wall time oscillates between offsets. Only accept
+            // a correction that maps back to the requested local clock.
+            let corrected = utc - i64::from(offset) * 1000;
+            (offset_at(corrected) == offset).then_some(corrected)
         }
     }
 }
@@ -175,6 +183,19 @@ mod tests {
         assert_eq!(iso(0, 0), "1970-01-01T00:00:00+00:00");
         // Leap day.
         assert_eq!(iso(951_782_400_000, 0), "2000-02-29T00:00:00+00:00");
+    }
+
+    #[test]
+    fn local_times_in_a_forward_clock_gap_do_not_select_another_hour() {
+        // At 01:00 UTC local time jumps from 01:59:59 to 03:00:00.
+        let zone = |ms| if ms < 3_600_000 { 3600 } else { 7200 };
+        assert_eq!(parse_time("1970-01-01T01:59", 0, zone), Some(3_540_000));
+        assert_eq!(parse_time("1970-01-01T02:30", 0, zone), None);
+        assert_eq!(parse_time("1970-01-01T03:00", 0, zone), Some(3_600_000));
+        assert_eq!(
+            parse_time("1970-01-01T02:30+01:00", 0, zone),
+            Some(5_400_000)
+        );
     }
 
     #[test]
