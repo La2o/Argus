@@ -175,7 +175,9 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   const docsLint = why((f) => DOCS_LINT.test(f));
   if (docsLint.length) add("docs lint", "pnpm", ["docs:lint"], [...docsLint, ...documents]);
   else add("docs lint", "pnpm", ["docs:lint", ...documents], documents);
-  add("translations", "pnpm", ["i18n"], why((f) => /^locales\//.test(f) || f === "scripts/i18n.mjs" || f === "resources/locales.json"));
+  // Changes to the checker's helpers can affect every catalog too.
+  const i18n = /^scripts\/(?:i18n|lib\/(?:locale-validation|terminology|rust-calls|installer-locales))\.mjs$/;
+  add("translations", "pnpm", ["i18n"], why((f) => /^locales\//.test(f) || i18n.test(f) || f === "resources/locales.json"));
   const scripts = why((f) => /^(scripts|tools\/window-probe\/(fixtures|scenarios))\/.*\.(mjs|ts)$/.test(f) || f === "scripts/module-cycles.json" || f === "tools/window-probe/audit-allow.json" || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures|scenarios)\//.test(f));
   for (const file of scripts.filter((f) => /\.mjs$/.test(f))) add(`syntax ${file}`, "node", ["--check", file], [file]);
   add("script tests", "pnpm", ["test"], [...scripts, ...why((f) => /^tools\/build-cache\/.*\.rs$/.test(f))]);
