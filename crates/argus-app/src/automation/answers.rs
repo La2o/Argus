@@ -23,7 +23,7 @@ use argus_core::services::ServiceInfo;
 use argus_core::startup::StartupItem;
 use serde_json::{Map, Value, json};
 
-use super::format::{iso, kibps, mib, path, round1};
+use super::format::{iso, iso_sample, kibps, mib, path, round1};
 use super::protocol::{HistorySort, ProcessSort, Query, Refusal};
 
 /// What answers are made of. The host gives the instance's own state.
@@ -186,6 +186,10 @@ struct Times<'a>(&'a dyn Sources);
 impl Times<'_> {
     fn at(&self, ms: i64) -> String {
         iso(ms, self.0.offset_at(ms))
+    }
+
+    fn sample(&self, ms: i64) -> String {
+        iso_sample(ms, self.0.offset_at(ms))
     }
 }
 
@@ -628,7 +632,7 @@ fn series(
     }
     let mut out = json!({
         "bucketSeconds": width / 1000,
-        "at": groups.iter().map(|(ts, _)| time.at(*ts)).collect::<Vec<_>>(),
+        "at": groups.iter().map(|(ts, _)| time.sample(*ts)).collect::<Vec<_>>(),
         "series": columns,
         "gaps": series.gaps.iter().map(|g| json!({"from": time.at(g.from), "to": time.at(g.to), "reason": g.reason})).collect::<Vec<_>>(),
     });
@@ -776,7 +780,7 @@ fn moment(sources: &dyn Sources, at: i64, limit: usize) -> Result<Value, Refused
         .map(|(k, v)| (k.clone(), json!(v.map(round1))))
         .collect();
     Ok(json!({
-        "at": time.at(frame.ts),
+        "at": time.sample(frame.ts),
         "spanSeconds": round1(frame.span as f64 / 1000.),
         "system": system,
         "processes": processes.iter().take(limit).map(|p| json!({
