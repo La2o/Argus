@@ -30,27 +30,27 @@ export function inserted(catalog, path, value, { after, before } = {}) {
   assert(!(after && before), `${path.join(".")}: give "after" or "before", not both`);
   const [head, ...rest] = path;
   if (rest.length) {
-    const group = catalog[head];
+    const group = Object.hasOwn(catalog, head) ? catalog[head] : undefined;
     assert(group === undefined || isGroup(group), `${head} is a text, not a group`);
     return { ...catalog, [head]: inserted(group ?? {}, rest, value, { after, before }) };
   }
-  assert(!(head in catalog), `${head} already exists`);
+  assert(!Object.hasOwn(catalog, head), `${head} already exists`);
   const anchor = after ?? before;
   if (anchor === undefined) return { ...catalog, [head]: value };
-  assert(anchor in catalog, `there is no "${anchor}" beside ${head}`);
-  const result = {};
+  assert(Object.hasOwn(catalog, anchor), `there is no "${anchor}" beside ${head}`);
+  const result = Object.create(null);
   for (const [key, existing] of Object.entries(catalog)) {
     if (before === key) result[head] = value;
     result[key] = existing;
     if (after === key) result[head] = value;
   }
-  return result;
+  return { ...result };
 }
 
 /** The catalog without the key at `path`; a group left empty goes with it. */
 export function removed(catalog, path) {
   const [head, ...rest] = path;
-  assert(head in catalog, `${path.join(".")} does not exist`);
+  assert(Object.hasOwn(catalog, head), `${path.join(".")} does not exist`);
   const result = { ...catalog };
   if (rest.length) {
     assert(isGroup(catalog[head]), `${head} is a text, not a group`);
