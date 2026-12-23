@@ -783,6 +783,13 @@ fn half_second_series_keeps_the_mean_and_peak_within_the_point_limit() {
             assert_eq!(clock["max"], clock["mean"]);
         } else {
             assert_eq!(n, 9);
+            let times = result["at"].as_array().unwrap();
+            for (i, at) in times.iter().enumerate() {
+                assert_eq!(
+                    super::super::format::parse_time(at.as_str().unwrap(), 0, |_| 0),
+                    Some(from + i as i64 * 500)
+                );
+            }
             assert_eq!(cpu["max"], cpu["mean"]);
         }
     }

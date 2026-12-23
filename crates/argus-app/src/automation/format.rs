@@ -28,13 +28,26 @@ pub fn kibps(bytes_per_second: f64) -> f64 {
 /// Unix milliseconds as an ISO 8601 local time with its UTC offset (seconds
 /// east of UTC), to the second: `2026-12-04T14:32:05+08:00`.
 pub fn iso(ms: i64, offset: i32) -> String {
+    iso_with_fraction(ms, offset, 0)
+}
+
+/// History can contain several samples within the same second.
+pub fn iso_sample(ms: i64, offset: i32) -> String {
+    iso_with_fraction(ms, offset, ms.rem_euclid(1000))
+}
+
+fn iso_with_fraction(ms: i64, offset: i32, millis: i64) -> String {
+    let fraction = match millis {
+        0 => String::new(),
+        millis => format!(".{millis:03}"),
+    };
     let seconds = ms.div_euclid(1000) + i64::from(offset);
     let (year, month, day) = civil(seconds.div_euclid(86_400));
     let time = seconds.rem_euclid(86_400);
     let sign = if offset < 0 { '-' } else { '+' };
     let offset = offset.unsigned_abs();
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}{sign}{:02}:{:02}",
         time / 3600,
         time % 3600 / 60,
         time % 60,
