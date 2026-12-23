@@ -88,8 +88,17 @@ pub fn show_main(app: &Host) {
     show_with(app, crate::window_motion::show);
 }
 
-pub(crate) fn show_task_manager(app: &Host) {
-    show_with(app, crate::window_motion::show_immediately);
+/// Shows the window for a Task Manager entry: at once, or with a fade in
+/// when `fade` (the `motion.taskManager` preference) asks for one.
+pub(crate) fn show_task_manager(app: &Host, fade: bool) {
+    show_with(
+        app,
+        if fade {
+            crate::window_motion::show_guarded
+        } else {
+            crate::window_motion::show_immediately
+        },
+    );
 }
 
 fn show_with(app: &Host, show: fn(HWND)) {
@@ -270,6 +279,7 @@ pub fn window_state(hwnd: HWND) -> WindowState {
 }
 
 pub fn started_hidden(shown_when_ready: bool) {
+    crate::sampler::begin_away(WindowState::Hidden);
     *RUNTIME.away.lock().unwrap() = Some((true, (!shown_when_ready).then(Instant::now)));
 }
 
@@ -279,12 +289,15 @@ pub fn resync_visibility(hwnd: HWND) {
     if before == next as u8 {
         return;
     }
+    crate::memory_report::window(next);
     if next == WindowState::Shown {
         let first_show = !RUNTIME.has_shown.swap(true, Ordering::Relaxed);
         if let Some(app) = RUNTIME.host.get() {
             let away = RUNTIME.away.lock().unwrap().take();
+            let background_interval_ms = crate::sampler::end_away();
             app.app().sampler.send(Control::Refresh);
             app.emit(HostEvent::Restored(RestoredInfo {
+                background_interval_ms,
                 from: if away.is_some_and(|a| a.0) {
                     "tray".into()
                 } else {
@@ -297,6 +310,7 @@ pub fn resync_visibility(hwnd: HWND) {
             }));
         }
     } else {
+        crate::sampler::begin_away(next);
         *RUNTIME.away.lock().unwrap() = Some((next == WindowState::Hidden, Some(Instant::now())));
         // Coalesce and decommit freed heap segments immediately on hide/minimize;
         // the flyout window is warmed only once the pointer approaches the tray
@@ -329,10 +343,11 @@ pub fn follow_visibility(window: &NativeWindow) {
     };
     let _ = RUNTIME.host.set(window.app_handle().clone());
     watch_active_app();
-    unsafe {
-        let _ = SetWindowSubclass(hwnd, Some(procedure), 0x415247, 0);
-    }
+    let installed = unsafe { SetWindowSubclass(hwnd, Some(procedure), 0x415247, 0) };
     let state = window_state(hwnd);
+    if installed.as_bool() {
+        crate::memory_report::follow(hwnd, state);
+    }
     RUNTIME.view.store(state as u8, Ordering::Relaxed);
     RUNTIME
         .has_shown

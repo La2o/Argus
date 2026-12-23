@@ -13,6 +13,11 @@ pub(in crate::frontend) use raster::{
 pub(in crate::frontend) use rate::{
     RateScale, ceiling as rate_ceiling, label as rate_ceiling_label,
 };
+pub(in crate::frontend) use sprites::release_sparklines;
+pub(super) fn retained(cx: &App) -> [argus_core::diagnostics::memory::Estimate; 2] {
+    [sprites::retained_sparks(), raster::retained_rasters(cx)]
+}
+
 pub(super) fn raster_metrics() -> (u64, u64, usize) {
     raster::metrics()
 }
@@ -434,6 +439,9 @@ pub struct TimePlot {
     /// (the history page's chart card), not the views around it: drawing
     /// the whole page for it held the page's entrance still.
     pub(in crate::frontend) redraw_alone: bool,
+    /// The incoming curve has zero opacity. Start its raster in prepaint,
+    /// but do not block the UI thread for an invisible first frame.
+    pub(in crate::frontend) prewarming: bool,
     /// How long a window the texture is drawn for, from `geometry_start`,
     /// when it is not the one shown: a curve drawn once for a window and
     /// moved and scaled as the window shown eases to or from it (the history
@@ -867,9 +875,10 @@ impl ChartLayer {
 /// Paints text over a curve with grayscale antialiasing. Windows moves the
 /// curves in compositor layers and keeps what stays put over them in a layer
 /// of its own, with one alpha per pixel: that cannot hold the coverage per
-/// colour channel of a subpixel glyph, which a window with an opaque
-/// background draws otherwise, and one such glyph over the curves keeps all
-/// of them out of the compositor. A glyph takes its mode when it is painted.
+/// colour channel of a subpixel glyph, which the window draws otherwise, on
+/// Mica as on an opaque background, and one such glyph over the curves keeps
+/// all of them out of the compositor. A glyph takes its mode when it is
+/// painted.
 fn layered_text<R>(cx: &mut App, paint: impl FnOnce(&mut App) -> R) -> R {
     let mode = cx.text_rendering_mode();
     cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
@@ -1575,8 +1584,8 @@ impl Desktop {
         retain_present_previews(&mut self.charts.placements.borrow_mut(), &present);
     }
 
-    /// Reclaims inactive non-preview chart entries/placements after leaving a
-    /// large chart grid (such as 64–256 logical CPU cores).
+    /// Reclaim large grids when changing devices. The device list still
+    /// needs its previews, including ones scrolled out of view.
     pub(in crate::frontend) fn prune_inactive_charts(&self) {
         let entries_len = self.charts.entries.borrow().len();
         let active = self.charts.active.borrow();
@@ -1586,13 +1595,32 @@ impl Desktop {
                 .len()
                 .saturating_add(previews)
                 .saturating_add(16)
-                .max(64)
+                .max(32)
         {
             return;
         }
         let keep = |id: &String| id.starts_with(DEVICE_PREVIEW) || active.contains(id);
         self.charts.entries.borrow_mut().retain(|id, _| keep(id));
         self.charts.placements.borrow_mut().retain(|id, _| keep(id));
+    }
+
+    /// The performance page has been gone for several frames. Drop its
+    /// series, placements and device previews, preserving the charts of
+    /// other regions (such as process details) that are still displayed.
+    pub(in crate::frontend) fn release_inactive_charts(&self) {
+        let active = self.charts.active.borrow();
+        let mut entries = self.charts.entries.borrow_mut();
+        entries.retain(|id, _| active.contains(id));
+        self.charts.preview_count.set(
+            entries
+                .keys()
+                .filter(|id| id.starts_with(DEVICE_PREVIEW))
+                .count(),
+        );
+        let mut placements = self.charts.placements.borrow_mut();
+        placements.retain(|id, _| active.contains(id));
+        entries.shrink_to(16);
+        placements.shrink_to(16);
     }
 
     /// How many series chart `id` draws, layers included (test control `inspectLayout`).
@@ -2025,6 +2053,7 @@ impl Desktop {
             readout,
             captions: None,
             redraw_alone: false,
+            prewarming: false,
             raster_span: None,
             corner: 0.,
         };
@@ -2063,6 +2092,13 @@ impl Desktop {
             .unwrap_or(system);
         cx.set_reduce_motion(!motion);
         self.nav.icon_motions.set_still(!motion);
+        // Reduced motion scrolls without a glide: the wheel, page keys and
+        // track clicks land in the next frame instead of following the spring.
+        gpui_kit::gpui::smooth_scroll::set_curve(if motion {
+            gpui_kit::gpui::smooth_scroll::WheelCurve::Spring
+        } else {
+            gpui_kit::gpui::smooth_scroll::WheelCurve::Immediate
+        });
         // Native window transitions have their own choice, independent of the UI.
         crate::window_motion::set_enabled(
             self.host
@@ -2458,6 +2494,7 @@ mod tests {
             readout: Default::default(),
             captions: None,
             redraw_alone: false,
+            prewarming: false,
             raster_span: None,
             corner: 0.,
         }
