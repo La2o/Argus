@@ -36,6 +36,16 @@ test("locale texts are linted, checked for translations, and seen on every page"
   assert.deepEqual(names(plan(["website/src/locales/de.json"], { ui: false })), ["translations", "website"]);
 });
 
+test("translation checker dependencies also validate the real catalogs", () => {
+  for (const helper of ["locale-validation", "terminology", "rust-calls", "installer-locales"]) {
+    const file = `scripts/lib/${helper}.mjs`;
+    const result = plan([file]);
+    assert.deepEqual(find(result, "translations")?.why, [file]);
+    assert.ok(find(result, "script tests"));
+  }
+  assert.equal(find(plan(["scripts/lib/perf-ab.mjs"]), "translations"), undefined);
+});
+
 test("a script or scenario gets a syntax check and the script tests", () => {
   const result = plan(["scripts/lib/ui-shots.mjs"]);
   assert.deepEqual(names(result), ["syntax scripts/lib/ui-shots.mjs", "script tests"]);

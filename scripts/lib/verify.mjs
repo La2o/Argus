@@ -201,7 +201,7 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
         /^(locales|website\/src\/locales)\//.test(f) ||
         f === "resources/terminology.json" ||
         f === "packaging/windows/installer-template.nsi" ||
-        /^scripts\/(i18n|lib\/(locale-validation|installer-locales|terminology))\.mjs$/.test(f),
+        /^scripts\/(i18n|lib\/(locale-validation|installer-locales|rust-calls|terminology))\.mjs$/.test(f),
     ),
   );
   const scripts = why((f) => /^(scripts|tools\/window-probe\/(fixtures|scenarios))\/.*\.(mjs|ts)$/.test(f) || ["scripts/module-cycles.json", "scripts/smu-upstream.json", "scripts/drivedb-upstream.json", "tools/window-probe/audit-allow.json"].includes(f) || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures|scenarios)\//.test(f));
