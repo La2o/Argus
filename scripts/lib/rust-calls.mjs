@@ -5,9 +5,17 @@
 const OPEN = { "(": ")", "[": "]", "{": "}" };
 const CLOSE = new Set(Object.values(OPEN));
 
+// Require a closing quote right after one character or escape so that
+// lifetimes such as 'a do not hide the rest of a call.
+const CHAR = /'(?:[^'\\\r\n]|\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.))'/uy;
+
 /** Where the string or char literal starting at `at` ends (exclusive). */
 function literalEnd(text, at) {
   const quote = text[at];
+  if (quote === "'") {
+    CHAR.lastIndex = at;
+    return CHAR.test(text) ? CHAR.lastIndex : at + 1;
+  }
   for (let i = at + 1; i < text.length; i++) {
     if (text[i] === "\\") i++;
     else if (text[i] === quote) return i + 1;
@@ -20,7 +28,7 @@ function balanced(text, at) {
   let depth = 1;
   for (let i = at; i < text.length; i++) {
     const c = text[i];
-    if (c === '"') {
+    if (c === '"' || c === "'") {
       i = literalEnd(text, i) - 1;
     } else if (c in OPEN) {
       depth++;
@@ -38,7 +46,7 @@ export function topLevelArguments(inner) {
   let start = 0;
   for (let i = 0; i < inner.length; i++) {
     const c = inner[i];
-    if (c === '"') i = literalEnd(inner, i) - 1;
+    if (c === '"' || c === "'") i = literalEnd(inner, i) - 1;
     else if (c in OPEN) depth++;
     else if (CLOSE.has(c)) depth--;
     else if (c === "," && depth === 0) {
