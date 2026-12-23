@@ -31,6 +31,17 @@ test("a new key keeps the place it was given", () => {
   assert.throws(() => inserted(catalog, ["both"], "x", { after: "title", before: "last" }), /not both/);
 });
 
+test("only catalog entries count as existing keys and anchors", () => {
+  const catalog = { title: "Title" };
+  assert.throws(() => inserted(catalog, ["note"], "Note", { after: "constructor" }), /no "constructor"/);
+  assert.throws(() => removed(catalog, ["toString"]), /does not exist/);
+  const nested = inserted(catalog, ["constructor", "note"], "Note");
+  assert.equal(nested.constructor.note, "Note");
+  const result = inserted(nested, ["toString"], "Label", { before: "constructor" });
+  assert.deepEqual(Object.keys(result), ["title", "toString", "constructor"]);
+  assert.deepEqual(removed(result, ["toString"]), nested);
+});
+
 test("a removed key takes an emptied group with it", () => {
   const catalog = { title: "T", explorer: { only: "O" }, panel: { a: "A", b: "B" } };
   assert.deepEqual(removed(catalog, ["explorer", "only"]), { title: "T", panel: { a: "A", b: "B" } });
