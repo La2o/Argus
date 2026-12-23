@@ -143,9 +143,15 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             create_time,
             path,
         ))),
+        AppCommand::CheckSignature { path } => {
+            Ok(AppReply::Signature(commands::check_signature(app, &path)))
+        }
         AppCommand::InspectProcess(request) => Ok(AppReply::Inspection(
             argus_service::inspector::query(request),
         )),
+        AppCommand::SmuTableSample => Ok(AppReply::SmuTableSample(Box::new(
+            argus_service::smu_table_sample(),
+        ))),
         AppCommand::DiskDetails { index } => Ok(AppReply::DiskDetails(Box::new(
             commands::disk_details(index),
         ))),
@@ -373,6 +379,10 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             commands::open_project_page(page)?;
             Ok(AppReply::Unit)
         }
+        AppCommand::OpenHardwareIssue { title, code } => {
+            commands::open_hardware_issue(&title, &code)?;
+            Ok(AppReply::Unit)
+        }
         AppCommand::OpenHelp { help } => {
             commands::open_help(help)?;
             Ok(AppReply::Unit)
@@ -391,6 +401,17 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         }
         AppCommand::OpenLogDir => {
             commands::open_log_dir(host)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::PortableCleanup { delete_data } => Ok(AppReply::PortableCleanup(
+            crate::portable_cleanup::run(host, delete_data)?,
+        )),
+        AppCommand::RevealPortableAndQuit => {
+            crate::portable_cleanup::reveal_and_quit(host)?;
+            Ok(AppReply::Unit)
+        }
+        AppCommand::OpenWindowsAppsSettings => {
+            crate::portable_cleanup::open_windows_apps_settings()?;
             Ok(AppReply::Unit)
         }
         AppCommand::ListServices => Ok(AppReply::Services(commands::list_services(app)?)),
@@ -499,6 +520,10 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
                                 *priority,
                             )
                             .map(|()| BatchItemValue::Done)
+                        }
+                        BatchOperation::SetCpuSets(sets) => {
+                            commands::set_cpu_sets(app, target.pid, target.create_time, *sets)
+                                .map(|()| BatchItemValue::Done)
                         }
                         BatchOperation::SetSuspended(suspend) => {
                             commands::set_suspended(app, target.pid, target.create_time, *suspend)

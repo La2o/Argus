@@ -37,6 +37,8 @@ const BAR_INSET: f32 = 12.;
 /// refresh control: their menus or actions hang from them.
 pub(in crate::frontend) const PICK_WINDOW: &str = "toolbar-pick-window";
 pub(in crate::frontend) const MORE: &str = "toolbar-more";
+/// The distribution view's metric chooser; its menu hangs from it.
+pub(in crate::frontend) const TREEMAP_METRIC: &str = "toolbar-treemap-metric";
 pub(in crate::frontend) const PERFORMANCE_DEVICE_PICKER: &str = "performance-device-picker";
 const RATE: &str = "status-rate";
 /// The search box's shortcut, as the menus write shortcuts.
@@ -57,6 +59,7 @@ fn process_view_glyph(view: ProcessView) -> &'static str {
         ProcessView::Apps => "AppsIcon",
         ProcessView::Tree => "TreeIcon",
         ProcessView::List => "ListIcon",
+        ProcessView::Treemap => "TreemapIcon",
     }
 }
 type SelectedTabGeometry = (usize, Bounds<Pixels>, Bounds<Pixels>);
@@ -443,8 +446,7 @@ impl Desktop {
                 .rounded(px(4.))
                 .px(px(spacing))
                 .text_color(if chosen { p.ink } else { p.muted })
-                // The chosen page keeps its fill while hovered or pressed
-                // (`.nav-item[aria-selected]` follows `:hover` and `:active`).
+                // The chosen page keeps its stronger fill while hovered or pressed.
                 .hover(move |s| {
                     s.bg(if chosen { hover_strong } else { hover })
                         .text_color(p.ink)
@@ -932,14 +934,13 @@ impl Desktop {
                         + px(34. + 12. + 2.);
                     (room <= width).then(|| short.into())
                 };
-                // A Fluent text box (`.process.search input`): the control face with a
-                // stronger bottom edge; focused, a 2 px accent bottom on the raised
-                // layer; while it filters the list, it wears the accent.
+                // Search input: `Palette::control_face` with a stronger bottom
+                // edge; focused, a 2 px accent bottom on `Palette::layer_strong`;
+                // while filtering the list, tinted with `Palette::accent`.
                 let hover = p.control_hover;
                 let (border, background) = if filled {
                     (
                         p.accent.opacity(0.55),
-                        // `color-mix(in srgb, var(--accent) 9%, var(--control))`
                         theme::mix(p.control_face, p.accent, 0.09),
                     )
                 } else if focused {
@@ -964,8 +965,7 @@ impl Desktop {
                     .bg(background)
                     .when(!filled && !focused, |d| d.hover(move |s| s.bg(hover)))
                     .when(edge.is_none(), |d| d.child(widgets::control_edge(&p)))
-                    // The icon 10 px from the edge and the text 34 px inside it
-                    // (`.process.search > svg`, `padding-left: 34px`).
+                    // Icon sits 10 px from the left edge; text starts at 34 px.
                     .when_some(shown.filter(|_| empty), |d, shown| {
                         d.child(widgets::placeholder(
                             shown,
@@ -1167,9 +1167,23 @@ impl Desktop {
                         )
                     })
                     .collect();
-                row.child(self.segments("process-view", views, cx))
+                // The metric chooser comes and goes with its view, at the end
+                // of the controls that is free, so that choosing a view moves
+                // no button: they end at the bar's far side, and start at the
+                // near side of a row of their own.
+                let metric =
+                    (self.process.view == ProcessView::Treemap).then(|| self.metric_button(cx));
+                let (before, after) = if level < OWN_ROW {
+                    (metric, None)
+                } else {
+                    (None, metric)
+                };
+                row.children(before)
+                    .child(self.segments("process-view", views, cx))
+                    .child(self.featured_button(cx))
                     .child(self.visibility_controls(cx))
                     .child(self.details_button(cx))
+                    .children(after)
             }
             Page::Services => row.child(self.service_actions(cx)),
             Page::Performance => row.child(self.compact_device_controls(cx)),
@@ -1268,7 +1282,7 @@ impl Desktop {
             }))
             .child(
                 self.tool_face(PICK_WINDOW, "", Some("CrosshairIcon"), active)
-                    .when(active, |b| b.border_color(p.accent.opacity(0.55)))
+                    .when(active, |b| b.border_color(p.accent))
                     .accessibility_label(title)
                     .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1300,6 +1314,42 @@ impl Desktop {
             .child(anchor_probe(MORE, self.nav.anchors.clone()))
             .into_any_element()
     }
+    /// The distribution view's metric: one button, the choices in its menu.
+    fn metric_button(&self, cx: &Context<Self>) -> Div {
+        let mode = self.process.treemap_mode;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                self.tool_face(
+                    TREEMAP_METRIC,
+                    label(&format!("processes.treemap.mode.{mode}")),
+                    None,
+                    false,
+                )
+                .child(
+                    theme::glyph("ChevronDown")
+                        .size(px(12.))
+                        .text_color(self.nav.palette.ink.opacity(0.78)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_metric_menu(window, cx))),
+            )
+            .child(anchor_probe(TREEMAP_METRIC, self.nav.anchors.clone()))
+    }
+    fn open_metric_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items: Vec<MenuItem> = TreemapMode::ALL
+            .iter()
+            .map(|&mode| {
+                MenuItem::new(
+                    label(&format!("processes.treemap.mode.{mode}")),
+                    FrontendAction::TreemapMode(mode),
+                )
+                .checked(self.process.treemap_mode == mode)
+            })
+            .collect();
+        self.open_anchored(items, TREEMAP_METRIC, Side::Under, window, cx);
+    }
+
     fn open_more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = vec![
             MenuItem::new(
@@ -1330,6 +1380,15 @@ impl Desktop {
             let preference = visibility::preference(Page::Processes);
             let filtered = self.prefs.get::<bool>(preference, false);
             controls.push(MenuItem::separator());
+            let featured_only = self.featured_only();
+            controls.push(
+                MenuItem::new(
+                    label("processes.featured.showOnly"),
+                    FrontendAction::FeaturedOnly(!featured_only),
+                )
+                .icon("StarIcon")
+                .checked(featured_only),
+            );
             controls.push(
                 MenuItem::new(
                     label("processes.visibility.toggle"),
@@ -1343,6 +1402,20 @@ impl Desktop {
                     .icon("PanelIcon")
                     .checked(self.process.details_mode != DetailsMode::Closed),
             );
+            // The metric choices have no room on a compact bar; they belong in
+            // this menu while the distribution view is the one shown.
+            if self.process.view == ProcessView::Treemap {
+                controls.push(MenuItem::separator());
+                for &mode in TreemapMode::ALL {
+                    controls.push(
+                        MenuItem::new(
+                            label(&format!("processes.treemap.mode.{mode}")),
+                            FrontendAction::TreemapMode(mode),
+                        )
+                        .checked(self.process.treemap_mode == mode),
+                    );
+                }
+            }
             items.push(
                 MenuItem::new(label("shell.page.processes"), FrontendAction::CloseOverlay)
                     .icon("AppsIcon")
@@ -1362,6 +1435,15 @@ impl Desktop {
         if self.nav.page == Page::History {
             items.push(MenuItem::separator());
             items.extend(self.history_more_items());
+        }
+        if self.nav.page == Page::Processes {
+            items.push(
+                MenuItem::new(
+                    label("processes.featured.manage"),
+                    FrontendAction::Dialog("featured".into(), json!({})),
+                )
+                .icon("StarIcon"),
+            );
         }
         if self.nav.page == Page::Services {
             items.push(
@@ -1444,7 +1526,7 @@ impl Desktop {
             })
     }
 
-    /// Pages with controls of their own in the page bar (`.page-controls`).
+    /// Pages with controls of their own in the page bar.
     fn has_controls(&self, window: &Window) -> bool {
         if self.compact_process_toolbar(window) {
             return false;
@@ -1470,8 +1552,8 @@ impl Desktop {
                     != status.version.as_deref().unwrap_or_default()
             })
     }
-    /// The narrowest the search box gets: its placeholder and the room around
-    /// it (`--fit` in the interface's SearchBox), measured for the current face and size.
+    /// Minimum search box width: placeholder plus icon/padding, measured for
+    /// the current font face and size.
     fn search_fit(&self, window: &Window, cx: &App) -> Pixels {
         let placeholder = label(self.search_placeholder());
         let size = theme::font(13.);
@@ -1505,15 +1587,21 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> u8 {
         let navigation_at_top = self.navigation_at_top(window);
+        // The metric chooser shows in the distribution view alone, as wide as
+        // the metric's name.
+        let metric = self
+            .shows_treemap()
+            .then(|| self.process.treemap_mode.as_str());
         let key = format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             self.nav.page,
             self.nav.font_size,
             theme::font_epoch(),
             navigation_at_top,
             argus_core::i18n::locale() as u8,
             // The history page's live button names what a click does.
-            self.nav.page == Page::History && self.history_follows()
+            self.nav.page == Page::History && self.history_follows(),
+            metric.unwrap_or_default()
         );
         let regions = *self.nav.bar_regions.borrow();
         let room = self.page_bar_width(window);
@@ -1761,7 +1849,7 @@ impl Desktop {
         } else {
             badge_color.opacity(0.4)
         };
-        let hint = label(&format!("shell.elevation.{privilege}Hint"));
+        let hint = label(&format!("settings.about.{privilege}"));
         let order_held = self.table_chrome.held_order
             && self.table_chrome.pointer_in_table
             && self.hover_holds_order()
@@ -2112,9 +2200,9 @@ impl Desktop {
                     }
                 });
                 let ending = desktop.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = ending.update(cx, |this, cx| this.end_drag(cx));
+                        let _ = ending.update(cx, |this, cx| this.end_drag(window, cx));
                     }
                 });
             },
@@ -2123,7 +2211,8 @@ impl Desktop {
         .size_0()
     }
     /// Ends a splitter drag and keeps the width it left.
-    fn end_drag(&mut self, cx: &mut Context<Self>) {
+    fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_picker_drag(window, cx);
         if let Some((kind, _, _)) = self.nav.drag.take() {
             if kind == "details" {
                 self.prefs.set("detailsWidth", self.process.details_width);
@@ -2141,10 +2230,18 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(drag) = self.overlay.color_picker.and_then(|open| open.drag) {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.commit_picker_drag(window, cx);
+            } else {
+                self.update_from_pointer(drag, event.position, window, cx);
+            }
+            return;
+        }
         // A release can come before the listeners above are painted (a click
         // within one frame); a move without the button means it came.
         if self.nav.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
-            self.end_drag(cx);
+            self.end_drag(window, cx);
             return;
         }
         if let Some((kind, origin, start)) = &self.nav.drag {
@@ -2175,7 +2272,7 @@ impl Render for Desktop {
             .render_count
             .set(self.nav.render_count.get().wrapping_add(1));
         if std::mem::take(&mut self.nav.page_enter_pending) {
-            // As a CSS animation: it starts when first drawn, after the switch's work.
+            // Start the entrance motion on first paint, after page-switch work finishes.
             self.nav.page_switched = Instant::now();
             self.hold_entrance(window, cx);
         }
@@ -2267,7 +2364,10 @@ impl Render for Desktop {
             .on_drop(cx.listener(Self::accept_dropped_files))
             // Before any text input, which then takes over from it.
             .children(composer)
-            .when(self.nav.drag.is_some(), |d| d.child(self.drag_capture(cx)))
+            .when(
+                self.nav.drag.is_some() || self.overlay.color_picker.is_some(),
+                |d| d.child(self.drag_capture(cx)),
+            )
             // First, so its press and wheel listeners precede the page's.
             .child(self.table_chrome.tip_layer.clone())
             .child(toolbar)

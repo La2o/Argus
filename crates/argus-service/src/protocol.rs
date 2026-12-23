@@ -2,7 +2,7 @@
 //! pairs of the two that clients use. Carrying a request out is in
 //! `operations`.
 
-use argus_core::actions::{ActionError, IoPriority, MemoryPriority, Priority};
+use argus_core::actions::{ActionError, CpuSets, IoPriority, MemoryPriority, Priority};
 use argus_core::services::{ServiceAction, StartType};
 use argus_core::{BirthTime, ProcessBirthMs};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,9 @@ pub enum Operation {
     RestoreTaskManager,
     NetworkSnapshot,
     SensorSnapshot {},
+    MemorySnapshot {},
+    /// Frames of the AMD power table, only where its layout is not known.
+    SmuTableSample {},
     DiskSnapshot {},
     DiskDetails {
         index: u32,
@@ -53,6 +56,11 @@ pub enum Operation {
         pid: u32,
         create_time: ProcessBirthMs,
         priority: MemoryPriority,
+    },
+    CpuSets {
+        pid: u32,
+        create_time: ProcessBirthMs,
+        sets: CpuSets,
     },
     Suspend {
         pid: u32,
@@ -110,6 +118,8 @@ pub enum Reply {
     DiskFailed(argus_core::disk_process::DiskFailure),
     DiskDetails(Box<argus_core::hardware::disk_details::DiskDetails>),
     Sensors(Box<argus_core::hardware::CpuSensors>),
+    Memory(Option<argus_core::hardware::MemorySensors>),
+    SmuTable(Box<argus_core::hardware::SmuTableSample>),
     Handles(argus_core::handles::HandleReport),
     Priority(Priority),
     Error(ActionError),
@@ -119,7 +129,7 @@ pub enum Reply {
 }
 
 /// Typed binding between a wire `Operation` and the `Reply` variant expected
-/// from the service (`PROTOCOL = 13`).
+/// from the service (`PROTOCOL = 14`).
 pub trait RpcOperation {
     type Output;
     fn into_operation(self) -> Operation;
@@ -152,6 +162,20 @@ impl RpcOperation for NetworkSnapshotOp {
     fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
         match reply {
             Reply::Network(frame) => Ok(frame),
+            _ => Err(crate::util::INCOMPATIBLE),
+        }
+    }
+}
+
+pub(crate) struct MemorySnapshotOp;
+impl RpcOperation for MemorySnapshotOp {
+    type Output = Option<argus_core::hardware::MemorySensors>;
+    fn into_operation(self) -> Operation {
+        Operation::MemorySnapshot {}
+    }
+    fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
+        match reply {
+            Reply::Memory(frame) => Ok(frame),
             _ => Err(crate::util::INCOMPATIBLE),
         }
     }
@@ -239,6 +263,20 @@ impl Operation {
                     return Err(ActionError::Refused);
                 }
             }
+            // A custom set is only read, never sent.
+            Self::CpuSets {
+                pid,
+                create_time,
+                sets,
+            } => {
+                if *pid <= 4
+                    || *pid == std::process::id()
+                    || !matches!(create_time.birth(), BirthTime::Verified(_))
+                    || !sets.settable()
+                {
+                    return Err(ActionError::Refused);
+                }
+            }
             // High and critical I/O are Windows's own levels.
             Self::IoPriority {
                 pid,
@@ -279,6 +317,8 @@ impl Operation {
             Self::Ping
             | Self::NetworkSnapshot
             | Self::SensorSnapshot {}
+            | Self::MemorySnapshot {}
+            | Self::SmuTableSample {}
             | Self::DiskSnapshot {}
             | Self::RestoreTaskManager => {}
         }
@@ -330,6 +370,32 @@ mod tests {
     }
 
     #[test]
+    fn a_table_sample_takes_no_argument_and_its_reply_fits_the_frame() {
+        use argus_core::hardware::{CpuCoreSensors, CpuSensors, SmuTableFrame, SmuTableSample};
+        assert!(serde_json::from_str::<Operation>(r#"{"op":"smuTableSample"}"#).is_ok());
+        for input in [
+            r#"{"op":"smuTableSample","address":4096}"#,
+            r#"{"op":"smuTableSample","version":4980743}"#,
+            r#"{"op":"smuTableSample","bytes":65536}"#,
+        ] {
+            assert!(serde_json::from_str::<Operation>(input).is_err());
+        }
+        let frame = SmuTableFrame {
+            words: vec![u32::MAX; 1024],
+            readings: CpuSensors {
+                cores: vec![CpuCoreSensors::default(); 64],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let reply = Reply::SmuTable(Box::new(SmuTableSample {
+            frames: vec![frame; 3],
+            ..Default::default()
+        }));
+        assert!(serde_json::to_vec(&reply).unwrap().len() < MAX_REPLY / 4);
+    }
+
+    #[test]
     fn io_and_memory_priority_refuse_reserved_levels_and_protected_targets() {
         let io = |pid, create_time, priority| Operation::IoPriority {
             pid,
@@ -369,6 +435,41 @@ mod tests {
             r#"{"op":"ioPriority","pid":1234,"create_time":1,"priority":"idle"}"#,
             r#"{"op":"memoryPriority","pid":1234,"create_time":1,"priority":6}"#,
             r#"{"op":"memoryPriority","pid":1234,"create_time":1,"priority":"low","tree":true}"#,
+        ] {
+            assert!(serde_json::from_str::<Operation>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn cpu_sets_refuse_custom_sets_and_protected_targets() {
+        let sets = |pid, create_time, sets| Operation::CpuSets {
+            pid,
+            create_time: ProcessBirthMs::from_raw(create_time),
+            sets,
+        };
+        for (pid, create_time) in [(0, 1), (4, 1), (std::process::id(), 1), (1234, 0)] {
+            assert!(matches!(
+                sets(pid, create_time, CpuSets::Performance).validate(),
+                Err(ActionError::Refused)
+            ));
+        }
+        assert!(matches!(
+            sets(1234, 1, CpuSets::Custom).validate(),
+            Err(ActionError::Refused)
+        ));
+        for choice in [CpuSets::All, CpuSets::Performance, CpuSets::Efficient] {
+            assert!(sets(1234, 1, choice).validate().is_ok());
+        }
+        assert!(
+            serde_json::from_str::<Operation>(
+                r#"{"op":"cpuSets","pid":1234,"create_time":1,"sets":"efficient"}"#
+            )
+            .is_ok()
+        );
+        for invalid in [
+            r#"{"op":"cpuSets","pid":1234,"create_time":1,"sets":"pCores"}"#,
+            r#"{"op":"cpuSets","pid":1234,"create_time":1,"sets":[1,2]}"#,
+            r#"{"op":"cpuSets","pid":1234,"create_time":1,"sets":"all","mask":3}"#,
         ] {
             assert!(serde_json::from_str::<Operation>(invalid).is_err());
         }
@@ -511,6 +612,7 @@ mod tests {
             counters: (0..crate::network::MAX_COUNTERS)
                 .map(|_| (u32::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX))
                 .collect(),
+            loopback: vec![(u64::MAX, u64::MAX); crate::network::MAX_COUNTERS],
         }));
         assert!(serde_json::to_vec(&reply).unwrap().len() < MAX_REPLY);
     }

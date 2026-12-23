@@ -20,9 +20,12 @@ mod instance;
 mod leftovers;
 mod logging;
 mod memory_pressure;
+mod memory_report;
+pub use memory_report::allocator::CountingAllocator;
 mod native_runtime;
 mod packaging;
 mod platform;
+mod portable_cleanup;
 mod regional;
 mod restart;
 mod sampler;
@@ -47,7 +50,7 @@ mod window_state;
 
 include!(concat!(env!("OUT_DIR"), "/taskmgr-assets.rs"));
 
-use argus_core::{Collector, MetaStore, Snapshot, services::ServiceCatalog};
+use argus_core::{Collector, MetaStore, SignatureStore, Snapshot, services::ServiceCatalog};
 use argus_service::RuleRunner;
 use native_runtime::{Channel, Host, HostEvent};
 use sampler::{Control, Sampler};
@@ -85,6 +88,10 @@ pub struct AppState {
     elevated: bool,
     task_manager_start: bool,
     meta: Arc<MetaStore>,
+    signatures: Arc<SignatureStore>,
+    /// Whether signatures may be checked in the background: not in a test
+    /// instance, which would read the desktop's programs beside every check.
+    signature_checks: bool,
     services: ServiceCatalog,
     rules: Arc<RuleRunner>,
 }
@@ -156,6 +163,7 @@ pub fn run() -> anyhow::Result<()> {
         installer::run_mode,
         explorer::run_mode,
         tasks::run_mode,
+        portable_cleanup::run_mode,
         argus_app::reveal::run_mode,
     ] {
         if let Some(code) = mode() {
@@ -290,6 +298,14 @@ pub fn run() -> anyhow::Result<()> {
         argus_core::privilege::enable_debug_privilege();
     }
     let meta = argus_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
+    // A fixture's programs are made up: there is nothing to check.
+    let signatures = if options.fixture.is_some() {
+        SignatureStore::inactive()
+    } else {
+        SignatureStore::new(Some(local_data.join("signatures.json")))
+    };
+    let signature_checks =
+        !options.test || std::env::var_os("ARGUS_TEST_SIGNATURES").is_some_and(|v| v == "1");
     let rules = Arc::new(RuleRunner::spawn(elevated));
     let sampler = if options.fixture.is_some() {
         log::info!(target: "argus_startup", "phase=host.sampler; fixture=true; native_collection=false");
@@ -298,12 +314,18 @@ pub fn run() -> anyhow::Result<()> {
         Sampler::spawn(
             {
                 let meta = meta.clone();
+                let signatures = signatures.clone();
                 let test = options.test;
                 move || {
                     let mut collector =
                         argus_core::diagnostics::startup_phase("collector.construct", || {
-                            Collector::new(meta)
+                            if task_manager_start {
+                                Collector::for_task_manager(meta)
+                            } else {
+                                Collector::new(meta)
+                            }
                         });
+                    collector.set_signatures(signatures);
                     startup_timeline::mark(Step::CollectorBuilt);
                     if !test {
                         collector.defer_process_network(
@@ -328,6 +350,8 @@ pub fn run() -> anyhow::Result<()> {
         elevated,
         task_manager_start,
         meta,
+        signatures,
+        signature_checks,
         services: ServiceCatalog::default(),
         rules,
     };
@@ -455,6 +479,14 @@ pub fn run() -> anyhow::Result<()> {
     }
     options.hidden |= updater::take_relaunch_hidden(&host);
     log_start(options.hidden);
+    memory_report::start(started, {
+        let host = host.clone();
+        move || memory_report::HostStats {
+            metadata: host.app().meta.cache_sizes(),
+            services: host.app().services.config_memory(),
+            taskbar: shell::taskbar_window_count(),
+        }
+    });
     if let Some(seconds) = options.stop_after {
         let host = host.clone();
         std::thread::spawn(move || {
@@ -498,6 +530,7 @@ pub(crate) fn exit_now(host: &Host) -> ! {
 }
 
 pub fn shutdown_all(host: &native_runtime::HostServices) {
+    memory_report::finish();
     graphics_startup::finish();
     automation::shutdown();
     flush_settings(host);
