@@ -175,6 +175,11 @@ impl<'a> Message<'a> {
             return Self::Invalid;
         };
         let id = fields.get("id");
+        if fields.contains_key("method")
+            && fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        {
+            return Self::Invalid;
+        }
         match fields.get("method") {
             Some(Value::String(method)) => match id {
                 None => Self::Notification,
@@ -262,6 +267,28 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn invalid_rpc_versions_neither_initialize_nor_call_the_backend() {
+        let mut backend = fake(Ok(json!({})));
+        let replies = exchange(
+            &mut backend,
+            &[
+                json!({"id": 1, "method": "initialize", "params": {"protocolVersion": BATCHES}}),
+                json!({"jsonrpc": "1.0", "id": 2, "method": "tools/call", "params": {"name": "get_overview"}}),
+                json!({"jsonrpc": 2, "id": 3, "method": "ping"}),
+                json!([{"jsonrpc": "2.0", "id": 4, "method": "ping"}]),
+                json!({"jsonrpc": "2.0", "id": 5, "method": "ping"}),
+            ],
+        );
+        assert!(backend.asked.is_empty());
+        assert_eq!(replies.len(), 5);
+        for reply in &replies[..4] {
+            assert_eq!(reply["error"]["code"], INVALID_REQUEST);
+            assert_eq!(reply["id"], Value::Null);
+        }
+        assert_eq!(replies[4]["result"], json!({}));
     }
 
     #[test]
