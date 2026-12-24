@@ -204,6 +204,8 @@ function appGroups(list: Process[]) {
   return groups;
 }
 
+/** Grouping the process list by type: automatic (sorted by name), always or never. */
+export type TypeGrouping = "auto" | "on" | "off";
 interface BuildOptions {
   marks: MarkPrefs;
   view: View;
@@ -221,13 +223,16 @@ interface BuildOptions {
   sortValue?: (row: Row) => number | string;
   /** Grouped by user: the signed-in user's group first, then the system's. */
   users?: boolean;
+  /** Grouped by type for any sort ("on"), for none ("off"), or by name only. */
+  types?: TypeGrouping;
   /** Prefixes the category headings' keys within a user's group. */
   scope?: string;
   /** Every group and branch open: the list the column widths measure (widths.rs `WidthRows`). */
   openAll?: boolean;
 }
 // Rows as the app builds them (frontend/model.rs): sorted by name, the list
-// falls into the Task Manager categories; any other sort keeps one list.
+// falls into the Task Manager categories; any other sort keeps one list,
+// unless the setting always or never groups them.
 // Grouped by user, each user's rows are built so under its own heading.
 export function buildRows(o: BuildOptions): Row[] {
   if (o.users) {
@@ -390,7 +395,7 @@ export function buildRows(o: BuildOptions): Row[] {
       .sort(compare);
     out.push(...members);
   };
-  if (o.sort === "name") {
+  if (o.types === "on" || (o.types !== "off" && o.sort === "name")) {
     for (const group of ["app", "background", "windows"] as Group[]) {
       const members = units.filter((u) => u.group === group).sort(compare);
       if (!members.length) continue;
@@ -1683,8 +1688,9 @@ function PathRow({ path, onCopy }: { path: string; onCopy: (text: string, what: 
     </div>
   );
 }
-// A details card settles into place as it opens: up from 6 px below, fading in.
-const settle = (el: HTMLDivElement | null) => slideIn(el, { y: 6, fade: true });
+// What the pane shows fades in where it is, as the pane does: going through
+// rows quickly moves nothing (fade.rs).
+const fadeIn = (el: HTMLElement | null) => slideIn(el, { duration: 167, fade: true });
 /** The pane's width: 348 px at first, dragged between 300 and 560 (details.rs). */
 const DETAILS_WIDTH = 348;
 const DETAILS_MIN = 300;
@@ -1693,10 +1699,10 @@ let detailsWidth = DETAILS_WIDTH;
 export function Details(d: DetailsProps) {
   const row = d.row;
   const proc = row ? d.list.find((p) => p.pid === row.pids[0]) : undefined;
-  // The pane, opened, moves in from the right.
+  // The pane, opened, fades in.
   const pane = useRef<HTMLElement>(null);
   useIsoLayoutEffect(() => {
-    if (d.entering) slideIn(pane.current, { x: 24 });
+    if (d.entering) fadeIn(pane.current);
   }, [d.entering]);
   // The handle on the pane's left edge: drag it, use the arrow keys, Home or
   // End, or double-click to go back to the default. Never more than 45% of
@@ -1812,7 +1818,7 @@ function ProcessDetails(d: DetailsProps & { row: Row; proc: Process }) {
     el.style.setProperty("--a-fact-name", Math.ceil(widest) + "px");
   }, [lang, group, row.key]);
   return (
-    <div className="a-details-body" ref={settle}>
+    <div className="a-details-body" ref={fadeIn}>
       <div className="a-details-scroll a-scroll" ref={scroll}>
         <header className="a-details-head">
           <span className="a-head-glyph">
@@ -2014,7 +2020,7 @@ function Overview({ onDevice, onCopy }: { onDevice: (device: Device) => void; on
   const [tipsShown, setTipsShown] = useState(() => !tipsDismissed);
   const text = ["本机配置", ...parts.map((p) => `${p.kind}：${p.name}\n${p.detail}`)].join("\n\n");
   return (
-    <div className="a-details-body" ref={settle}>
+    <div className="a-details-body" ref={fadeIn}>
       <div className="a-details-scroll a-scroll">
         <header className="a-details-head is-center">
           <span className="a-head-glyph">
